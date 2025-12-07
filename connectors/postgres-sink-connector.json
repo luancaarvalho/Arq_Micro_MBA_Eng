@@ -1,0 +1,26 @@
+{
+  "name": "postgres-sink",
+  "config": {
+    "connector.class": "io.debezium.connector.jdbc.JdbcSinkConnector",
+    "tasks.max": "1",
+    "topics": "nike.public.nike_products",
+    "connection.url": "jdbc:postgresql://postgres-dest:5432/destdb",
+    "connection.user": "postgres",
+    "connection.password": "postgres",
+    "insert.mode": "upsert",
+    "delete.enabled": "true",
+    "table.name.format": "nike_products_replica",
+    
+    "pk.mode": "record_value",
+    "pk.fields": "product_code",
+    
+    "auto.create": "false",
+    "auto.evolve": "false",
+    
+    "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "key.converter.schemas.enable": "false", 
+    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "value.converter.schemas.enable": "false"
+    
+  }
+}

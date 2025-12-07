@@ -1,0 +1,27 @@
+{
+  "name": "nike-products-source",
+  "config": {
+    "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+
+    "database.hostname": "postgres-source",
+    "database.port": "5432",
+    "database.user": "postgres",
+    "database.password": "postgres",
+    "database.dbname": "sourcedb",
+
+    "topic.prefix": "nike",
+    "plugin.name": "pgoutput",
+
+    "table.include.list": "public.nike_products",
+
+    "database.server.id": "85744",
+    "slot.name": "nike_slot",
+
+    "include.schema.changes": "true",
+    "tombstones.on.delete": "false",
+
+    "decimal.handling.mode": "double",
+    "timestamp.precision.mode": "connect",
+    "slot.drop.on.stop": "true"
+  }
+}

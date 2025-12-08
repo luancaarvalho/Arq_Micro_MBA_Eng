@@ -1,0 +1,221 @@
+version: '3.8'
+
+services:
+  # Zookeeper - Coordenação do Kafka
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    hostname: zookeeper
+    container_name: zookeeper
+    ports:
+      - "2181:2181"
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    networks:
+      - cdc-network
+
+  # Kafka Broker
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    hostname: kafka
+    container_name: kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+      - "9101:9101"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: 'zookeeper:2181'
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+    networks:
+      - cdc-network
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server localhost:9092 || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  # Schema Registry
+  schema-registry:
+    image: confluentinc/cp-schema-registry:7.5.0
+    hostname: schema-registry
+    container_name: schema-registry
+    depends_on:
+      - kafka
+    ports:
+      - "8081:8081"
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: 'kafka:29092'
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+    networks:
+      - cdc-network
+
+  # Postgres Source - Banco de origem com CDC
+  postgres-source:
+    image: postgres:15
+    hostname: postgres-source
+    container_name: postgres-source
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: sourceuser
+      POSTGRES_PASSWORD: sourcepass
+      POSTGRES_DB: sourcedb
+    command:
+      - "postgres"
+      - "-c"
+      - "wal_level=logical"
+      - "-c"
+      - "max_wal_senders=10"
+      - "-c"
+      - "max_replication_slots=10"
+    volumes:
+      - ./scripts/init-source.sql:/docker-entrypoint-initdb.d/init.sql
+      - postgres-source-data:/var/lib/postgresql/data
+    networks:
+      - cdc-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sourceuser -d sourcedb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Postgres Destination - Destino 1
+  postgres-dest:
+    image: postgres:15
+    hostname: postgres-dest
+    container_name: postgres-dest
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: destuser
+      POSTGRES_PASSWORD: destpass
+      POSTGRES_DB: destdb
+    volumes:
+      - ./scripts/init-dest.sql:/docker-entrypoint-initdb.d/init.sql
+      - postgres-dest-data:/var/lib/postgresql/data
+    networks:
+      - cdc-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U destuser -d destdb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # MinIO - Destino 2 (Object Storage S3-compatible)
+  minio:
+    image: minio/minio:latest
+    hostname: minio
+    container_name: minio
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio-data:/data
+    networks:
+      - cdc-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  # Debezium Connect - CDC Connector
+  debezium:
+    image: debezium/connect:2.4
+    hostname: debezium
+    container_name: debezium
+    depends_on:
+      - kafka
+      - postgres-source
+    ports:
+      - "8083:8083"
+    environment:
+      BOOTSTRAP_SERVERS: kafka:29092
+      GROUP_ID: debezium-cluster
+      CONFIG_STORAGE_TOPIC: debezium_configs
+      OFFSET_STORAGE_TOPIC: debezium_offsets
+      STATUS_STORAGE_TOPIC: debezium_statuses
+    networks:
+      - cdc-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8083/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Python Consumer Services - Consumidores para processar CDC
+  consumer-postgres:
+    build:
+      context: ./consumers
+      dockerfile: Dockerfile
+    container_name: consumer-postgres
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres-dest:
+        condition: service_healthy
+      debezium:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      SCHEMA_REGISTRY_URL: http://schema-registry:8081
+      POSTGRES_HOST: postgres-dest
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: destuser
+      POSTGRES_PASSWORD: destpass
+      POSTGRES_DB: destdb
+      CONSUMER_TYPE: postgres
+    volumes:
+      - ./consumers:/app
+    networks:
+      - cdc-network
+    restart: unless-stopped
+
+  consumer-minio:
+    build:
+      context: ./consumers
+      dockerfile: Dockerfile
+    container_name: consumer-minio
+    depends_on:
+      kafka:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      debezium:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      SCHEMA_REGISTRY_URL: http://schema-registry:8081
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+      MINIO_BUCKET: cdc-data
+      CONSUMER_TYPE: minio
+    volumes:
+      - ./consumers:/app
+    networks:
+      - cdc-network
+    restart: unless-stopped
+
+volumes:
+  postgres-source-data:
+  postgres-dest-data:
+  minio-data:
+
+networks:
+  cdc-network:
+    driver: bridge

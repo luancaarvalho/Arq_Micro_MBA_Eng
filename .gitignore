@@ -23,3 +23,11 @@ aula_05/demo_00_cqrs_checkout/*.db
 
 # Logs das demos
 aula_03/**/*.log
+
+*.xl.meta
+*.xl.meta.bkp
+*.bkp
+*.backup
+*.tmp
+*~
+*.swp

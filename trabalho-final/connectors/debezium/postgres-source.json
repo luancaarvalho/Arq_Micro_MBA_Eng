@@ -1,0 +1,27 @@
+{
+  "name": "postgres-cdc-source",
+  "config": {
+    "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+    "tasks.max": "1",
+
+    "database.hostname": "postgres_source",
+    "database.port": "5432",
+    "database.user": "cdc_user",
+    "database.password": "cdc_pass",
+    "database.dbname": "cdc_db",
+
+    "topic.prefix": "cdc",
+
+    "plugin.name": "pgoutput",
+    "slot.name": "cdc_slot",
+    "publication.name": "cdc_publication",
+    "publication.autocreate.mode": "filtered",
+
+    "schema.include.list": "public",
+    "table.include.list": "public.customers,public.orders",
+
+    "snapshot.mode": "initial",
+    "slot.drop.on.stop": "true",
+    "tombstones.on.delete": "false"
+  }
+}

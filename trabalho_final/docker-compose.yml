@@ -1,0 +1,150 @@
+services:
+  # --------------------------------------------------
+  # ZOOKEEPER
+  # --------------------------------------------------
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.4.0
+    container_name: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+
+  # --------------------------------------------------
+  # KAFKA BROKER
+  # --------------------------------------------------
+  kafka:
+    image: confluentinc/cp-kafka:7.4.0
+    container_name: kafka
+    depends_on:
+      - zookeeper
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: "zookeeper:2181"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+
+  # --------------------------------------------------
+  # SCHEMA REGISTRY
+  # --------------------------------------------------
+  schema-registry:
+    image: confluentinc/cp-schema-registry:7.4.0
+    container_name: schema-registry
+    depends_on:
+      - kafka
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: kafka:9092
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+    ports:
+      - "8081:8081"
+
+  # --------------------------------------------------
+  # KAFKA CONNECT (custom image com Debezium + JDBC + S3)
+  # --------------------------------------------------
+  kafka-connect:
+    build:
+      context: ./connect-image
+    container_name: kafka-connect
+    depends_on:
+      - kafka
+      - schema-registry
+      - postgres-source
+      - minio
+    environment:
+      CONNECT_BOOTSTRAP_SERVERS: kafka:9092
+      CONNECT_REST_ADVERTISED_HOST_NAME: kafka-connect
+      CONNECT_REST_PORT: 8083
+
+      CONNECT_GROUP_ID: connect-cluster
+      CONNECT_CONFIG_STORAGE_TOPIC: connect-configs
+      CONNECT_OFFSET_STORAGE_TOPIC: connect-offsets
+      CONNECT_STATUS_STORAGE_TOPIC: connect-status
+
+      CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_STATUS_STORAGE_REPLICATION_FACTOR: 1
+
+      CONNECT_KEY_CONVERTER: io.confluent.connect.avro.AvroConverter
+      CONNECT_KEY_CONVERTER_SCHEMA_REGISTRY_URL: http://schema-registry:8081
+      CONNECT_VALUE_CONVERTER: io.confluent.connect.avro.AvroConverter
+      CONNECT_VALUE_CONVERTER_SCHEMA_REGISTRY_URL: http://schema-registry:8081
+
+      # Muito importante: os plugins estão todos em /usr/share/java
+      CONNECT_PLUGIN_PATH: "/usr/share/java"
+
+    ports:
+      - "8083:8083"
+
+  # --------------------------------------------------
+  # POSTGRES ORIGEM (Com Replicação Lógica)
+  # --------------------------------------------------
+  postgres-source:
+    image: debezium/postgres:16
+    container_name: postgres-source
+    environment:
+      POSTGRES_USER: cdc_user
+      POSTGRES_PASSWORD: secret
+      POSTGRES_DB: source_db
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    ports:
+      - "5431:5432"
+    volumes:
+      - ./scripts/source_init.sql:/docker-entrypoint-initdb.d/source_init.sql
+      - ./scripts/source_mutations.sql:/docker-entrypoint-initdb.d/source_mutations.sql
+
+  # --------------------------------------------------
+  # MINIO (S3 compatível)
+  # --------------------------------------------------
+  minio:
+    image: minio/minio:latest
+    container_name: minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+
+  # --------------------------------------------------
+  # Kafka UI (opcional, mas ótimo para validar)
+  # --------------------------------------------------
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    depends_on:
+      - kafka
+      - schema-registry
+      - kafka-connect
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      KAFKA_CLUSTERS_0_SCHEMAREGISTRY: http://schema-registry:8081
+
+  loader-job:
+    build:
+      context: .
+      dockerfile: loader-job/Dockerfile
+    container_name: loader-job
+    depends_on:
+      kafka-connect:
+        condition: service_started
+      postgres-source:
+        condition: service_started
+    restart: "no"
+    environment:
+      PYTHONUNBUFFERED: "1"
+
+volumes:
+  minio_data:

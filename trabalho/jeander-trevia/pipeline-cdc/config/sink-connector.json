@@ -1,0 +1,28 @@
+{
+  "name": "sales-jdbc-sink",
+  "config": {
+    "connector.class": "io.debezium.connector.jdbc.JdbcSinkConnector",
+    "connection.url": "jdbc:postgresql://pg-replica:5432/salesdb_replica",
+    "connection.username": "replicaadmin",
+    "connection.password": "replica@2024",
+    "topics": "stream.vendas",
+    "table.name.format": "vendas",
+    "insert.mode": "upsert",
+    "primary.key.mode": "record_key",
+    "primary.key.fields": "id",
+    "delete.enabled": "true",
+    "auto.create": "false",
+    "auto.evolve": "false",
+    "tasks.max": "1",
+    "batch.size": "100",
+    "transforms": "unwrap,addDeletedFlag",
+    "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
+    "transforms.unwrap.drop.tombstones": "false",
+    "transforms.unwrap.delete.handling.mode": "rewrite",
+    "transforms.unwrap.add.fields": "op,source.ts_ms,source.lsn",
+    "transforms.addDeletedFlag.type": "io.debezium.transforms.ExtractNewRecordState$Value",
+    "errors.tolerance": "none",
+    "errors.log.enable": "true",
+    "errors.log.include.messages": "true"
+  }
+}

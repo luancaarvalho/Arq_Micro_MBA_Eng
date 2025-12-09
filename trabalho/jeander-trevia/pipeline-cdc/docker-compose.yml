@@ -1,0 +1,341 @@
+version: '3.9'
+
+services:
+  # Apache Zookeeper - Coordenador do ecossistema Kafka
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    hostname: zk-coordinator
+    container_name: zk-coordinator
+    ports:
+      - "2181:2181"
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+      ZOOKEEPER_INIT_LIMIT: 5
+      ZOOKEEPER_SYNC_LIMIT: 2
+    volumes:
+      - zk-data:/var/lib/zookeeper/data
+      - zk-logs:/var/lib/zookeeper/log
+    networks:
+      - pipeline-network
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "2181"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Apache Kafka - Event Streaming Platform
+  kafka-broker:
+    image: confluentinc/cp-kafka:7.5.0
+    hostname: kafka-broker
+    container_name: kafka-broker
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    ports:
+      - "9092:9092"
+      - "9101:9101"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: 'zk-coordinator:2181'
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-broker:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+      KAFKA_LOG_RETENTION_HOURS: 168
+      KAFKA_LOG_SEGMENT_BYTES: 1073741824
+      KAFKA_JMX_PORT: 9101
+      KAFKA_JMX_HOSTNAME: localhost
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    networks:
+      - pipeline-network
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Confluent Schema Registry - Gerenciador de schemas
+  registry:
+    image: confluentinc/cp-schema-registry:7.5.0
+    hostname: registry
+    container_name: schema-registry-service
+    depends_on:
+      kafka-broker:
+        condition: service_healthy
+    ports:
+      - "8081:8081"
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: registry
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: 'kafka-broker:29092'
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+      SCHEMA_REGISTRY_KAFKASTORE_TOPIC: _schemas
+      SCHEMA_REGISTRY_DEBUG: 'false'
+    networks:
+      - pipeline-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # PostgreSQL - Banco de Dados de Origem
+  pg-origin:
+    image: postgres:15-alpine
+    hostname: pg-origin
+    container_name: pg-origin-db
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: originadmin
+      POSTGRES_PASSWORD: origin@2024
+      POSTGRES_DB: salesdb
+    command:
+      - "postgres"
+      - "-c"
+      - "wal_level=logical"
+      - "-c"
+      - "max_wal_senders=3"
+      - "-c"
+      - "max_replication_slots=3"
+      - "-c"
+      - "shared_buffers=256MB"
+      - "-c"
+      - "effective_cache_size=1GB"
+    volumes:
+      - ./scripts/setup-origin.sql:/docker-entrypoint-initdb.d/setup.sql
+      - pg-origin-data:/var/lib/postgresql/data
+    networks:
+      - pipeline-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U originadmin -d salesdb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # PostgreSQL - Banco de Dados de Destino
+  pg-replica:
+    image: postgres:15-alpine
+    hostname: pg-replica
+    container_name: pg-replica-db
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: replicaadmin
+      POSTGRES_PASSWORD: replica@2024
+      POSTGRES_DB: salesdb_replica
+    volumes:
+      - ./scripts/setup-replica.sql:/docker-entrypoint-initdb.d/setup.sql
+      - pg-replica-data:/var/lib/postgresql/data
+    networks:
+      - pipeline-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U replicaadmin -d salesdb_replica"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # MinIO - Object Storage (S3-compatible)
+  object-storage:
+    image: minio/minio:latest
+    hostname: object-storage
+    container_name: minio-storage
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: storage_admin
+      MINIO_ROOT_PASSWORD: storage_2024_pass
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio-storage:/data
+    networks:
+      - pipeline-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Debezium Kafka Connect - CDC Platform
+  stream-connector:
+    image: debezium/connect:2.4
+    hostname: stream-connector
+    container_name: debezium-stream-connector
+    depends_on:
+      kafka-broker:
+        condition: service_healthy
+      registry:
+        condition: service_healthy
+      pg-origin:
+        condition: service_healthy
+    ports:
+      - "8083:8083"
+      - "8778:8778"
+    environment:
+      BOOTSTRAP_SERVERS: kafka-broker:29092
+      GROUP_ID: stream-connector-group
+      CONFIG_STORAGE_TOPIC: connector_configs
+      OFFSET_STORAGE_TOPIC: connector_offsets
+      STATUS_STORAGE_TOPIC: connector_status
+      KEY_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      VALUE_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      KEY_CONVERTER_SCHEMAS_ENABLE: 'true'
+      VALUE_CONVERTER_SCHEMAS_ENABLE: 'true'
+      CONNECT_KEY_CONVERTER_SCHEMA_REGISTRY_URL: http://registry:8081
+      CONNECT_VALUE_CONVERTER_SCHEMA_REGISTRY_URL: http://registry:8081
+      HEAP_OPTS: "-Xms512M -Xmx2G"
+      JMXPORT: 8778
+    networks:
+      - pipeline-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8083/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Kafka UI - Interface de Gerenciamento
+  kafka-dashboard:
+    image: provectuslabs/kafka-ui:latest
+    hostname: kafka-dashboard
+    container_name: kafka-ui-dashboard
+    depends_on:
+      kafka-broker:
+        condition: service_healthy
+      registry:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: sales-pipeline-cluster
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka-broker:29092
+      KAFKA_CLUSTERS_0_SCHEMAREGISTRY: http://registry:8081
+      KAFKA_CLUSTERS_0_KAFKACONNECT_0_NAME: stream-connector
+      KAFKA_CLUSTERS_0_KAFKACONNECT_0_ADDRESS: http://stream-connector:8083
+      DYNAMIC_CONFIG_ENABLED: 'true'
+    networks:
+      - pipeline-network
+
+  # Prometheus - Monitoring & Metrics
+  prometheus:
+    image: prom/prometheus:latest
+    hostname: prometheus
+    container_name: prometheus-monitoring
+    ports:
+      - "9090:9090"
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--storage.tsdb.retention.time=15d'
+      - '--web.enable-lifecycle'
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus-data:/prometheus
+    networks:
+      - pipeline-network
+
+  # Grafana - Visualization & Dashboards
+  grafana:
+    image: grafana/grafana:latest
+    hostname: grafana
+    container_name: grafana-dashboards
+    depends_on:
+      - prometheus
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: pipeline2024
+      GF_INSTALL_PLUGINS: grafana-clock-panel
+    volumes:
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards
+      - grafana-data:/var/lib/grafana
+    networks:
+      - pipeline-network
+
+  # Connector Setup - Configuração Automática
+  connector-setup:
+    image: curlimages/curl:latest
+    container_name: connector-auto-setup
+    depends_on:
+      stream-connector:
+        condition: service_healthy
+      pg-origin:
+        condition: service_healthy
+    volumes:
+      - ./config:/config
+    networks:
+      - pipeline-network
+    command: >
+      sh -c "
+        echo '========================================='
+        echo '  Pipeline CDC - Connector Setup'
+        echo '========================================='
+        echo ''
+        echo 'Aguardando Stream Connector inicializar...'
+        sleep 10
+        echo ''
+
+        # Verificar status do Kafka Connect
+        echo '[INFO] Verificando Kafka Connect status...'
+        curl -s http://stream-connector:8083/ | head -3
+        echo ''
+
+        # Criar Debezium Source Connector
+        if curl -s http://stream-connector:8083/connectors | grep -q 'sales-cdc-source'; then
+          echo '[OK] Source Connector já existe'
+        else
+          echo '[INFO] Criando Debezium Source Connector...'
+          curl -X POST http://stream-connector:8083/connectors \
+            -H 'Content-Type: application/json' \
+            -d @/config/source-connector.json
+          echo ''
+          echo '[OK] Source Connector criado!'
+        fi
+
+        echo ''
+        sleep 3
+
+        # Criar JDBC Sink Connector
+        if curl -s http://stream-connector:8083/connectors | grep -q 'sales-jdbc-sink'; then
+          echo '[OK] Sink Connector já existe'
+        else
+          echo '[INFO] Criando JDBC Sink Connector...'
+          curl -X POST http://stream-connector:8083/connectors \
+            -H 'Content-Type: application/json' \
+            -d @/config/sink-connector.json
+          echo ''
+          echo '[OK] Sink Connector criado!'
+        fi
+
+        echo ''
+        echo '========================================='
+        echo '  Setup Completo!'
+        echo '========================================='
+        echo ''
+        echo 'Conectores ativos:'
+        curl -s http://stream-connector:8083/connectors
+        echo ''
+      "
+    restart: "no"
+
+networks:
+  pipeline-network:
+    driver: bridge
+    name: sales-pipeline-network
+
+volumes:
+  zk-data:
+  zk-logs:
+  kafka-data:
+  pg-origin-data:
+  pg-replica-data:
+  minio-storage:
+  prometheus-data:
+  grafana-data:

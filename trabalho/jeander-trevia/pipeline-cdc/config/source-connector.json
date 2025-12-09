@@ -1,0 +1,27 @@
+{
+  "name": "sales-cdc-source",
+  "config": {
+    "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+    "plugin.name": "pgoutput",
+    "database.hostname": "pg-origin",
+    "database.port": "5432",
+    "database.user": "originadmin",
+    "database.password": "origin@2024",
+    "database.dbname": "salesdb",
+    "database.server.name": "sales_stream",
+    "table.include.list": "public.vendas",
+    "slot.name": "sales_replication_slot",
+    "publication.name": "sales_publication",
+    "topic.prefix": "pipeline",
+    "heartbeat.interval.ms": "10000",
+    "heartbeat.topics.prefix": "__pipeline_heartbeat",
+    "snapshot.mode": "initial",
+    "decimal.handling.mode": "double",
+    "time.precision.mode": "adaptive",
+    "tombstones.on.delete": "true",
+    "transforms": "route",
+    "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
+    "transforms.route.regex": "([^.]+)\\.([^.]+)\\.([^.]+)",
+    "transforms.route.replacement": "stream.$3"
+  }
+}

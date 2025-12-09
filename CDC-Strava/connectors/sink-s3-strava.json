@@ -1,0 +1,22 @@
+{
+    "name": "sink-s3-strava",
+    "config": {
+        "connector.class": "io.confluent.connect.s3.S3SinkConnector",
+        "tasks.max": "1",
+
+        "topics": "strava_source.public.strava_activities",
+
+        "s3.region": "us-east-1",
+        "s3.bucket.name": "cdc-strava",
+        "s3.part.size": "5242880",
+
+        "store.url": "http://minio_cdc_strava:9000",
+        "aws.access.key.id": "minio_cdc_strava",
+        "aws.secret.access.key": "minio_cdc_strava",
+
+        "format.class": "io.confluent.connect.s3.format.json.JsonFormat",
+        "schema.compatibility": "NONE",
+
+        "flush.size": "1", 
+        "partitioner.class": "io.confluent.connect.storage.partitioner.DefaultPartitioner"}
+}
